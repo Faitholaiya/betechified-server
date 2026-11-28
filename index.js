@@ -1,4 +1,5 @@
 const { SESClient, SendEmailCommand } = require('@aws-sdk/client-ses');
+const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 const multer = require('multer');
@@ -113,6 +114,35 @@ const sendCampaignEmails = async (recipients, subject, htmlTemplate) => {
   return { sent, failed };
 };
 
+
+
+// ── Admin key for the email tools ──────────────────────────────────────────
+// The campaign page (betechified.com/campaignsend) must send the admin key in
+// the X-Admin-Key header. The key lives only in Render's environment
+// (CAMPAIGN_ADMIN_KEY); if it isn't set, the email tools stay switched off.
+const failedAdminAttempts = new Map(); // ip -> [timestamps]
+function requireAdminKey(req, res, next) {
+  const expected = process.env.CAMPAIGN_ADMIN_KEY || '';
+  if (expected.length < 24) {
+    return res.status(503).json({ error: 'Email tools are switched off: CAMPAIGN_ADMIN_KEY is not set on the server.' });
+  }
+  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip;
+  const now = Date.now();
+  const recent = (failedAdminAttempts.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000);
+  if (recent.length >= 10) {
+    return res.status(429).json({ error: 'Too many wrong admin keys. Wait 15 minutes and try again.' });
+  }
+  const given = Buffer.from(String(req.get('x-admin-key') || ''));
+  const want = Buffer.from(expected);
+  const ok = given.length === want.length && crypto.timingSafeEqual(given, want);
+  if (!ok) {
+    recent.push(now);
+    failedAdminAttempts.set(ip, recent);
+    if (failedAdminAttempts.size > 5000) failedAdminAttempts.clear();
+    return res.status(401).json({ error: 'Wrong or missing admin key.' });
+  }
+  next();
+}
 
 // ── /verify ────────────────────────────────────────────────────────────────
 app.post('/verify', upload.array('screenshots', 5), async (req, res) => {
@@ -258,7 +288,7 @@ app.post('/register', async (req, res) => {
 });
 
 // ── /send-bulk ─────────────────────────────────────────────────────────────
-app.post('/send-bulk', async (req, res) => {
+app.post('/send-bulk', requireAdminKey, async (req, res) => {
   try {
     const { recipients, subject, body } = req.body;
     let sent = 0;
@@ -293,7 +323,7 @@ app.post('/send-bulk', async (req, res) => {
 
 // ── /preview-recipients ────────────────────────────────────────────────────
 // Used by the campaign UI to check how many valid recipients are in a sheet
-app.post('/preview-recipients', async (req, res) => {
+app.post('/preview-recipients', requireAdminKey, async (req, res) => {
   try {
     const { sheetUrl, sheetRange } = req.body;
 
@@ -310,7 +340,7 @@ app.post('/preview-recipients', async (req, res) => {
 
 // ── /send-campaign ─────────────────────────────────────────────────────────
 // Reads recipients from a Google Sheet and sends a campaign email to all of them
-app.post('/send-campaign', async (req, res) => {
+app.post('/send-campaign', requireAdminKey, async (req, res) => {
   try {
     const { sheetUrl, sheetRange, subject, htmlTemplate } = req.body;
 
@@ -339,12 +369,7 @@ app.post('/send-campaign', async (req, res) => {
 });
 
 // ── /notify-fixed ──────────────────────────────────────────────────────────
-app.post('/notify-fixed', async (req, res) => {
-  const { secret } = req.body;
-  if (secret !== 'betechfix2026') {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
-
+app.post('/notify-fixed', requireAdminKey, async (req, res) => {
   try {
     // Fetch all DA registrants in batches
     let allDA = [];
