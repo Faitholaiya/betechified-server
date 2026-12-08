@@ -214,8 +214,8 @@ app.post('/register', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Invalid email address.' });
     }
 
-    const year = '26';
-    const month = '12';
+    const year = '27';
+    const month = '01';
     const prefix = course + year + month;
 
     // Check if already registered
